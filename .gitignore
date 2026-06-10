@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Generated audio / scripts
+*.wav
+*.aiff
+*_script.txt
+!example_script.txt
+
+# macOS
+.DS_Store

@@ -1,0 +1,9 @@
+[project]
+name = "tingxie"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "misaki[en]>=0.9.4",
+    "mlx-audio>=0.4.4",
+    "mlx-vlm>=0.6.2",
+]
