@@ -1,61 +1,59 @@
-# tingxie — English 听写 (dictation) audio generator
+# tingxie — 英语听写音频生成器
 
-Generates a dictation-paced WAV file from a text script or a photo of a word
-list. Speech is synthesized locally with the Kokoro-82M MLX model (natural
-neural voice, ~330 MB, fetched from Hugging Face on first run); images are
-OCR'd with Apple Vision, optionally corrected by a local MLX vision model.
-Everything runs on-device.
+从文本脚本或单词表照片生成听写节奏的 WAV 音频。语音由本地 Kokoro-82M MLX
+模型合成（自然的神经网络音色，约 330 MB，首次运行时从 Hugging Face 下载）；
+图片输入通过 Apple Vision 进行 OCR 识别，并可选用本地 MLX 视觉模型校正。
+全程在本机运行，无需联网调用任何服务。
 
-## Usage
+## 使用方法
 
 ```bash
-# From a txt script (one word/phrase/sentence per line; blank lines ignored)
+# 从 txt 脚本生成（每行一个单词/短语/句子，空行忽略）
 uv run tingxie.py example_script.txt
 
-# From an image (photo/screenshot of the word list) — OCR'd via Apple Vision,
-# extracted script saved alongside as <name>_script.txt for review
+# 从图片生成（单词表的照片/截图）— 通过 Apple Vision OCR 识别，
+# 识别出的脚本会保存为 <文件名>_script.txt 以便人工检查
 uv run tingxie.py wordlist.png
 
-# Handwritten pages: add --llm-correct to re-read the page with a local MLX
-# vision model (Qwen3-VL-4B 4-bit, ~2.9 GB, downloaded from Hugging Face on
-# first use). Needs the uv environment:
+# 手写页面：加 --llm-correct 用本地 MLX 视觉模型重新识别页面
+# （Qwen3-VL-4B 4-bit，约 2.9 GB，首次使用时从 Hugging Face 下载）：
 uv run tingxie.py wordlist.jpg --llm-correct
-# smaller/faster model (~1.7 GB, slightly less accurate):
+# 更小更快的模型（约 1.7 GB，准确率略低）：
 uv run tingxie.py wordlist.jpg --llm-correct --llm-model mlx-community/Qwen3-VL-2B-Instruct-4bit
 
-# Options
+# 完整参数
 uv run tingxie.py script.txt \
-  -o out.wav \          # output path (default: <input>_dictation.wav)
-  --tts kokoro \        # kokoro = natural MLX voice (default) | say = built-in macOS TTS
-  -v af_heart \         # kokoro voice (af_bella, am_michael, bf_emma, ...); say: Samantha etc.
-  --speed 0.9 \         # kokoro speed multiplier (0.9 = slightly slow for dictation)
-  -r 140 \              # say engine only: speech rate, words/min
-  -n 2 \                # repeats per item
-  --gap 4 \             # base writing-time silence per item (s), scales with item length
-  --repeat-gap 1.5 \    # pause between repeats (s)
-  --no-numbers \        # don't announce "Number one." etc.
-  --no-intro \          # skip spoken intro/outro
-  --llm-correct \       # image input: fix OCR errors with a local MLX VLM
-  --llm-model ID        # Hugging Face model id (default: mlx-community/Qwen3-VL-4B-Instruct-4bit)
+  -o out.wav \          # 输出路径（默认：<输入名>_dictation.wav）
+  --tts kokoro \        # kokoro = 自然的 MLX 神经音色（默认）| say = macOS 内置 TTS
+  -v af_heart \         # kokoro 音色（af_bella、am_michael、bf_emma 等）；say 引擎用 Samantha 等
+  --speed 0.9 \         # kokoro 语速倍率（0.9 = 略慢，适合听写）
+  -r 140 \              # 仅 say 引擎：语速，单词/分钟
+  -n 2 \                # 每个条目朗读次数
+  --gap 4 \             # 每个条目后的书写时间基础秒数，随条目长度自动加长
+  --repeat-gap 1.5 \    # 两次朗读之间的停顿（秒）
+  --no-numbers \        # 不播报 "Number one." 等编号
+  --no-intro \          # 跳过开头/结尾的语音提示
+  --llm-correct \       # 图片输入：用本地 MLX 视觉模型校正 OCR 错误
+  --llm-model ID        # Hugging Face 模型 id（默认：mlx-community/Qwen3-VL-4B-Instruct-4bit）
 ```
 
-Note: dependencies are managed with uv (`uv sync`). With `--tts say` the
-txt/OCR path needs no dependencies at all and runs with plain `python3`. If
-`HF_ENDPOINT` points at hf-mirror.com and model downloads fail, run with
-`HF_ENDPOINT=https://huggingface.co`.
+说明：依赖由 uv 管理（`uv sync`）。使用 `--tts say` 时，txt/OCR 路径完全
+不需要第三方依赖，直接用 `python3` 即可运行。如果 `HF_ENDPOINT` 指向
+hf-mirror.com 导致模型下载失败，请改用
+`HF_ENDPOINT=https://huggingface.co` 运行。
 
-Known quirk: mlx-audio 0.4.4's Kokoro vocoder crashes on certain text lengths
-(300-sample off-by-one in `SineGen._f02sine`); `tingxie.py` monkeypatches this
-at load time (`KokoroTTS._patch_sinegen`).
+已知问题：mlx-audio 0.4.4 的 Kokoro 声码器在某些文本长度下会崩溃
+（`SineGen._f02sine` 存在 300 个采样点的长度偏差）；`tingxie.py` 在加载时
+通过运行时补丁修复（`KokoroTTS._patch_sinegen`）。
 
-## Dictation format
+## 听写格式
 
-For each item: short beep → "Number N." → item spoken twice → silence for
-writing (4 s base + 1.2 s per extra word, capped at 18 s). An intro announces
-the item count; an outro marks the end.
+每个条目的播放顺序：短提示音 → "Number N."（第 N 题）→ 条目朗读两遍 →
+书写静音时间（基础 4 秒 + 每多一个单词加 1.2 秒，上限 18 秒）。开头会播报
+条目总数，结尾有结束提示。
 
-## Files
+## 文件说明
 
-- `tingxie.py` — main CLI
-- `ocr.swift` — Vision framework OCR helper (invoked via `swift ocr.swift <image>`)
-- `example_script.txt` — sample dictation script
+- `tingxie.py` — 主命令行程序
+- `ocr.swift` — Vision 框架 OCR 辅助脚本（通过 `swift ocr.swift <图片>` 调用）
+- `example_script.txt` — 示例听写脚本
