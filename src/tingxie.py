@@ -6,7 +6,7 @@ Input:
   - image file (.png/.jpg/.jpeg/.heic/.tiff/.bmp): text is extracted with the
     macOS Vision OCR framework (see ocr.swift), then treated like a txt script.
 
-Output:
+Output (written to the project's output/ folder unless -o is given):
   - A single WAV file with dictation pacing: each item is announced by number,
     spoken N times (default 2) with a short pause between repeats, then a
     writing-time silence proportional to the item length.
@@ -30,6 +30,8 @@ import wave
 from pathlib import Path
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".heic", ".heif", ".tiff", ".tif", ".bmp", ".gif", ".webp"}
+
+OUTPUT_DIR = Path(__file__).resolve().parent.parent / "output"
 
 NUMBER_WORDS = [
     "zero", "one", "two", "three", "four", "five", "six", "seven", "eight",
@@ -207,26 +209,33 @@ def beep(rate: int, freq: float = 880.0, seconds: float = 0.3, volume: float = 0
     return bytes(out)
 
 
-def writing_gap(item: str, base: float) -> float:
-    """Silence after an item: longer items need more writing time."""
-    words = len(item.split())
-    return min(base + 1.2 * max(0, words - 1), 18.0)
+def is_sentence(item: str) -> bool:
+    return bool(re.search(r"[.!?]", item))
+
+
+def writing_gap(item: str, word_gap: float, sentence_gap: float) -> float:
+    """Silence after an item: words/phrases get word_gap, sentences sentence_gap."""
+    return sentence_gap if is_sentence(item) else word_gap
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Generate an English dictation (听写) WAV from a txt script or image.")
     ap.add_argument("input", type=Path, help="txt script or image file")
-    ap.add_argument("-o", "--output", type=Path, help="output WAV path (default: <input>_dictation.wav)")
+    ap.add_argument("-o", "--output", type=Path,
+                    help="output WAV path (default: output/<input>_dictation.wav in the project folder)")
     ap.add_argument("--tts", choices=["kokoro", "say"], default="kokoro",
                     help="TTS engine: kokoro = natural MLX neural voice (default); say = built-in macOS voice")
     ap.add_argument("-v", "--voice", default=None,
                     help="voice name (kokoro default: af_heart; say default: Samantha)")
-    ap.add_argument("--speed", type=float, default=0.9,
-                    help="kokoro speech speed multiplier (default: 0.9, slightly slow for dictation)")
+    ap.add_argument("--speed", type=float, default=0.8,
+                    help="kokoro speech speed multiplier (default: 0.8, slow for dictation)")
     ap.add_argument("-r", "--rate", type=int, default=140,
                     help="say speech rate in words/min (default: 140)")
     ap.add_argument("-n", "--repeats", type=int, default=2, help="times each item is spoken (default: 2)")
-    ap.add_argument("--gap", type=float, default=4.0, help="base writing-time silence per item in seconds (default: 4)")
+    ap.add_argument("--gap", type=float, default=2.0,
+                    help="writing-time silence after word/phrase items in seconds (default: 2)")
+    ap.add_argument("--sentence-gap", type=float, default=5.0,
+                    help="writing-time silence after sentence items in seconds (default: 5)")
     ap.add_argument("--repeat-gap", type=float, default=1.5, help="pause between repeats in seconds (default: 1.5)")
     ap.add_argument("--no-numbers", action="store_true", help="don't announce item numbers")
     ap.add_argument("--no-intro", action="store_true", help="skip the spoken intro/outro")
@@ -239,11 +248,13 @@ def main() -> None:
     if not args.input.exists():
         sys.exit(f"error: input not found: {args.input}")
 
+    OUTPUT_DIR.mkdir(exist_ok=True)
+
     if args.input.suffix.lower() in IMAGE_EXTS:
         text = ocr_image(args.input)
         if args.llm_correct:
             text = llm_correct(args.input, text, args.llm_model)
-        script_path = args.input.with_name(args.input.stem + "_script.txt")
+        script_path = OUTPUT_DIR / (args.input.stem + "_script.txt")
         script_path.write_text(text, encoding="utf-8")
         print(f"Script saved to {script_path}")
     else:
@@ -255,7 +266,7 @@ def main() -> None:
     if not items:
         sys.exit("error: no dictation items found in input")
 
-    out_path = args.output or args.input.with_name(args.input.stem + "_dictation.wav")
+    out_path = args.output or OUTPUT_DIR / (args.input.stem + "_dictation.wav")
 
     tts = KokoroTTS(args.voice, args.speed) if args.tts == "kokoro" else SayTTS(args.voice, args.rate)
     rate = tts.rate
@@ -278,7 +289,7 @@ def main() -> None:
             if r:
                 audio += silence(args.repeat_gap, rate)
             audio += clip
-        audio += silence(writing_gap(item, args.gap), rate)
+        audio += silence(writing_gap(item, args.gap, args.sentence_gap), rate)
 
     if not args.no_intro:
         audio += beep(rate, 660.0)

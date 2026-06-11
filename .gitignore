@@ -4,10 +4,10 @@ __pycache__/
 .venv/
 
 # Generated audio / scripts
+output/*
+!output/.gitkeep
 *.wav
 *.aiff
-*_script.txt
-!example_script.txt
 
 # macOS
 .DS_Store
