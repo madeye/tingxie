@@ -144,6 +144,9 @@ class KokoroTTS:
 
     rate = 24000
     MODEL_ID = "mlx-community/Kokoro-82M-bf16"
+    # At/above this speed Kokoro is clean; below it prepends a phantom vowel to word-initial
+    # consonant clusters, so slower targets are reached by stretching a clean clip instead.
+    SAFE_SPEED = 0.95
 
     def __init__(self, voice: str | None, speed: float):
         try:
@@ -183,15 +186,70 @@ class KokoroTTS:
 
     def speak(self, text: str) -> bytes:
         np = self.np
+        # Slowing Kokoro directly below SAFE_SPEED makes it prepend a phantom vowel before
+        # word-initial consonant clusters ("snake" -> "a snake"). For those slow targets,
+        # generate at a clean 1.0 and time-stretch down (pitch-preserving) instead. At/above
+        # SAFE_SPEED the model is clean, so generate directly for crisper audio.
+        stretch = self.speed < self.SAFE_SPEED
+        gen_speed = 1.0 if stretch else self.speed
         chunks = [
             np.asarray(seg.audio)
             for seg in self.model.generate(text=text, voice=self.voice,
-                                           speed=self.speed, verbose=False)
+                                           speed=gen_speed, verbose=False)
         ]
         if not chunks:
             sys.exit(f"error: Kokoro produced no audio for {text!r}")
         audio = np.concatenate(chunks)
+        if stretch:
+            audio = time_stretch(np, audio, self.speed)
         return (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2").tobytes()
+
+
+def time_stretch(np, y, rate: float, n_fft: int = 1024, hop: int = 256):
+    """Pitch-preserving time-stretch (phase vocoder). rate < 1 slows down / lengthens.
+
+    Used to slow Kokoro speech in post: the model is generated at a clean speed and
+    stretched here, avoiding the phantom leading vowel it produces when slowed directly.
+    """
+    if rate == 1.0:
+        return y
+    win = np.hanning(n_fft).astype(np.float64)
+
+    # analysis STFT: framewise rfft over hann-windowed, reflect-padded signal
+    pad = n_fft // 2
+    yp = np.pad(y.astype(np.float64), pad, mode="reflect")
+    n_frames = 1 + (len(yp) - n_fft) // hop
+    frames = np.lib.stride_tricks.sliding_window_view(yp, n_fft)[::hop][:n_frames]
+    D = np.fft.rfft(frames * win, axis=1).T  # (freq, time)
+
+    # phase vocoder: resample the time axis by `rate`, accumulating phase coherently
+    freq = D.shape[0]
+    steps = np.arange(0, D.shape[1], rate)
+    omega = 2 * np.pi * hop * np.arange(freq) / n_fft
+    phase = np.angle(D[:, 0])
+    Dp = np.pad(D, [(0, 0), (0, 2)], mode="constant")
+    out = np.zeros((freq, len(steps)), dtype=complex)
+    for i, step in enumerate(steps):
+        lo = int(np.floor(step))
+        frac = step - lo
+        mag = (1 - frac) * np.abs(Dp[:, lo]) + frac * np.abs(Dp[:, lo + 1])
+        out[:, i] = mag * np.exp(1j * phase)
+        dphi = np.angle(Dp[:, lo + 1]) - np.angle(Dp[:, lo]) - omega
+        dphi -= 2 * np.pi * np.round(dphi / (2 * np.pi))
+        phase += omega + dphi
+
+    # synthesis iSTFT: overlap-add with window normalization
+    isig = np.fft.irfft(out.T, n=n_fft, axis=1) * win
+    out_len = int(round(len(y) / rate))
+    buf = np.zeros((len(isig) - 1) * hop + n_fft)
+    wsum = np.zeros_like(buf)
+    w2 = win ** 2
+    for i, f in enumerate(isig):
+        buf[i * hop:i * hop + n_fft] += f
+        wsum[i * hop:i * hop + n_fft] += w2
+    wsum[wsum < 1e-8] = 1e-8
+    buf /= wsum
+    return buf[pad:pad + out_len].astype(np.float32)
 
 
 def silence(seconds: float, rate: int) -> bytes:
@@ -227,8 +285,11 @@ def main() -> None:
                     help="TTS engine: kokoro = natural MLX neural voice (default); say = built-in macOS voice")
     ap.add_argument("-v", "--voice", default=None,
                     help="voice name (kokoro default: af_heart; say default: Samantha)")
-    ap.add_argument("--speed", type=float, default=0.8,
-                    help="kokoro speech speed multiplier (default: 0.8, slow for dictation)")
+    ap.add_argument("--speed", type=float, default=0.95,
+                    help="speech speed multiplier (default: 0.95, crisp). For kokoro, speeds below "
+                         "0.95 are produced by generating at normal speed and time-stretching, since "
+                         "slowing the model directly makes it prepend a phantom vowel before "
+                         "word-initial consonant clusters (e.g. 'snake' -> 'a snake')")
     ap.add_argument("-r", "--rate", type=int, default=140,
                     help="say speech rate in words/min (default: 140)")
     ap.add_argument("-n", "--repeats", type=int, default=2, help="times each item is spoken (default: 2)")
